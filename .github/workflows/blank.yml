@@ -6,28 +6,31 @@ on:
   schedule:
     - cron: "0 0 * * 6"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     strategy:
+      fail-fast: false
       matrix:
-        build_type: [xfce , cinnamon, lxde, kde, x11, sway, minimal, hyprland]
+        build_type: [xfce, cinnamon, lxde, kde, x11, sway, minimal, hyprland]
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Run build script
-        continue-on-error: true
         run: |
           sudo bash build.sh ${{ matrix.build_type }}
+          sudo chown -R $USER:$USER /output || true
 
-      - uses: marvinpinto/action-automatic-releases@latest
+      - name: Release
+        uses: softprops/action-gh-release@v2
         with:
-          repo_token: "${{ secrets.GITHUB_TOKEN }}"
-          automatic_release_tag: ${{ matrix.build_type }}  # Tag release with the build type (xxx or yyy)
-          prerelease: false
-          title: "Auto build for ${{ matrix.build_type }}"
-          files: /output/*  # Path to the output files, modify if necessary
-
+          tag_name: ${{ matrix.build_type }}
+          name: "Auto build for ${{ matrix.build_type }}"
+          files: /output/*
+          fail_on_unmatched_files: true
 
