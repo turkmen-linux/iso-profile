@@ -5,13 +5,39 @@ if command -v apt ; then
     apt update
     apt install git grub-pc-bin grub-efi grub-efi-ia32-bin squashfs-tools mtools xorriso rdfind -y
 fi
+function create_firmware_squashfs(){
+    variant=$1
+    if [ ! -f /tmp/linux-firmware.tar.gz ] ; then
+        wget https://gitlab.com/kernel-firmware/linux-firmware/-/archive/main/linux-firmware-main.tar.gz -O /tmp/linux-firmware.tar.gz
+    fi
+    fw_work="$(mktemp -d)"
+    mkdir -p "$fw_work/src" "$fw_work/root"
+    tar -xf /tmp/linux-firmware.tar.gz -C "$fw_work/src"
+    (
+        cd "$fw_work"/src/linux-firmware-*
+        echo > check_whence.py
+        make install dedup DESTDIR="$fw_work/root"
+    )
+    sqfs_opts=(-b 1048576 -noappend)
+    if [[ "$COMPRESS" == "gzip" ]] ; then
+        sqfs_opts+=(-comp gzip)
+    elif [[ "$COMPRESS" != "none" ]] ; then
+        sqfs_opts+=(-comp xz -Xdict-size 100%)
+    fi
+    mksquashfs "$fw_work/root/lib/firmware" isowork/live/firmware.squashfs "${sqfs_opts[@]}"
+    rm -rf "$fw_work"
+    # create firmware iso with firmware.squashfs in live/
+    rm -f "/output/turkmen-$variant-firmware.iso"
+    grub-mkrescue -o "/output/turkmen-$variant-firmware.iso" isowork \
+        --fonts="" --locales="" --compress=gz \
+        --install-modules="linux normal fat all_video"
+}
 function build(){
     variant=$1
-    suffix=$2
-    if [ ! -d $variant$suffix ] ; then
-        git clone https://codeberg.org/turkmen-linux/mkiso $variant$suffix
+    if [ ! -d $variant ] ; then
+        git clone https://codeberg.org/turkmen-linux/mkiso $variant
     fi
-    cd $variant$suffix
+    cd $variant
     if [ -f ../profiles/$variant.sh ] ; then
         install  ../profiles/$variant.sh custom
     fi
@@ -19,29 +45,17 @@ function build(){
         cat ../common.sh >> custom
     fi
     bash -ex mkiso.sh
-    mv turkmen.iso /output/turkmen-$variant$suffix.iso
+    mv turkmen.iso /output/turkmen-$variant.iso
     mount -t proc proc rootfs/proc
-    echo "####" $variant$suffix "####" > /output/turkmen-$variant$suffix.revdep-rebuild
-    chroot rootfs ymp rbd --no-color 2>/dev/null | tee -a /output/turkmen-$variant$suffix.revdep-rebuild
+    echo "####" $variant "####" > /output/turkmen-$variant.revdep-rebuild
+    chroot rootfs ymp rbd --no-color 2>/dev/null | tee -a /output/turkmen-$variant.revdep-rebuild
     umount -lf rootfs/proc
+    create_firmware_squashfs $variant
     cd ..
 }
 variant="$1"
 # for flatpak
 export OSTREE_BOOTID="$RANDOM"
 #export COMPRESS="xz"
-for fw in 0 1; do
-    export FIRMWARE=""
-    export CONFIGURE="1"
-    suffix=""
-    if [[ "$fw" == "1" ]] ; then
-        export FIRMWARE=1
-        suffix="-firmware"
-        # move foss image
-        mv $variant $variant$suffix
-        export CONFIGURE="0"
-    fi
-    build $variant $suffix
-done
-rm -rf "$variant"*
+build $variant
 

@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_TAG: "rolling"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,11 +29,56 @@ jobs:
           sudo bash build.sh ${{ matrix.build_type }}
           sudo chown -R $USER:$USER /output || true
 
-      - name: Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ matrix.build_type }}
-          name: "Auto build for ${{ matrix.build_type }}"
-          files: /output/*
-          fail_on_unmatched_files: true
+          name: iso-${{ matrix.build_type }}
+          path: /output/*
+          retention-days: 1
 
+  release:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update release and upload all files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$(ls -A artifacts)" ]; then
+            echo "No artifacts found to release."
+            exit 1
+          fi
+
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Automated Builds" \
+              --notes "Automated build artifacts" \
+              --latest
+          else
+            gh release edit "$RELEASE_TAG" \
+              --title "Automated Builds" \
+              --latest
+          fi
+
+          for i in 1 2 3; do
+            echo "Upload attempt $i..."
+            if gh release upload "$RELEASE_TAG" artifacts/* --clobber; then
+              echo "All files uploaded successfully!"
+              exit 0
+            fi
+            echo "Upload failed, retrying in 10 seconds..."
+            sleep 10
+          done
+
+          echo "Failed to upload after 3 attempts."
+          exit 1
