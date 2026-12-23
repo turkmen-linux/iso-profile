@@ -70,15 +70,24 @@ jobs:
               --latest
           fi
 
-          for i in 1 2 3; do
-            echo "Upload attempt $i..."
-            if gh release upload "$RELEASE_TAG" artifacts/* --clobber; then
-              echo "All files uploaded successfully!"
-              exit 0
+          for file in artifacts/*; do
+            echo "Uploading file: $(basename "$file")"
+            uploaded=false
+            for i in 1 2 3; do
+              echo "Upload attempt $i for $(basename "$file")..."
+              if gh release upload "$RELEASE_TAG" "$file" --clobber; then
+                echo "Uploaded $(basename "$file") successfully!"
+                uploaded=true
+                break
+              fi
+              echo "Upload failed, retrying in 10 seconds..."
+              sleep 10
+            done
+
+            if [ "$uploaded" = false ]; then
+              echo "Failed to upload $(basename "$file") after 3 attempts."
+              exit 1
             fi
-            echo "Upload failed, retrying in 10 seconds..."
-            sleep 10
           done
 
-          echo "Failed to upload after 3 attempts."
-          exit 1
+          echo "All files uploaded successfully!"
