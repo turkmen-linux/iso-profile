@@ -49,7 +49,7 @@ jobs:
           sudo bash build.sh ${{ matrix.build_type }}
           sudo chown -R $USER:$USER /output || true
 
-      - name: Fast Upload via curl
+      - name: Upload files directly to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -59,43 +59,65 @@ jobs:
             exit 1
           fi
 
-          RELEASE_ID=$(gh api repos/$GH_REPO/releases/tags/$RELEASE_TAG --jq '.id')
+          RELEASE_ID=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.id')
 
-          for file in /output/*; do
-            FILENAME=$(basename "$file")
-            echo "Preparing to upload $FILENAME..."
+          delete_asset() {
+            local filename="$1"
+            local asset_ids asset_id
+            asset_ids=$(gh api --paginate "repos/$GH_REPO/releases/$RELEASE_ID/assets" \
+              --jq ".[] | select(.name == \"$filename\") | .id")
+            for asset_id in $asset_ids; do
+              echo "Deleting old asset $filename ($asset_id)..."
+              gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset_id" || true
+            done
+          }
 
-            # Delete existing asset with the same name to prevent overwrite throttling
-            ASSET_ID=$(gh api repos/$GH_REPO/releases/$RELEASE_ID/assets --jq ".[] | select(.name == \"$FILENAME\") | .id")
-            if [ -n "$ASSET_ID" ]; then
-              echo "Deleting old asset ($ASSET_ID)..."
-              gh api -X DELETE repos/$GH_REPO/releases/assets/$ASSET_ID
-            fi
+          upload_file() {
+            local file="$1"
+            local filename i
+            filename=$(basename "$file")
+            echo "Preparing to upload $filename..."
 
-            # Upload directly via curl with retry mechanism
-            uploaded=false
+            delete_asset "$filename"
+
             for i in 1 2 3; do
-              echo "Upload attempt $i for $FILENAME..."
+              echo "Upload attempt $i for $filename..."
               if curl -f -sS -X POST \
-                -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                -H "Content-Type: application/octet-stream" \
-                --data-binary @"$file" \
-                -w "Speed: %{speed_upload} bytes/sec | Time: %{time_total}s\n" \
-                "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$FILENAME" \
-                -o /dev/null; then
-                echo "Uploaded $FILENAME successfully!"
-                uploaded=true
-                break
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "Content-Type: application/octet-stream" \
+                  --data-binary @"$file" \
+                  -w "Speed: %{speed_upload} bytes/sec | Time: %{time_total}s\n" \
+                  "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$filename" \
+                  -o /dev/null; then
+                echo "Uploaded $filename successfully!"
+                return 0
               fi
+              # Remove any partially created asset before retrying
+              delete_asset "$filename"
               echo "Upload failed, retrying in 10 seconds..."
               sleep 10
             done
 
-            if [ "$uploaded" = false ]; then
-              echo "Failed to upload $FILENAME after 3 attempts."
-              exit 1
-            fi
+            echo "Failed to upload $filename after 3 attempts." >&2
+            return 1
+          }
+
+          # Upload files concurrently so the large ISO and firmware ISO do not queue
+          pids=()
+          for file in /output/*; do
+            upload_file "$file" &
+            pids+=($!)
           done
+
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo "One or more uploads failed." >&2
+            exit 1
+          fi
 
           echo "All files for ${{ matrix.build_type }} uploaded successfully!"
